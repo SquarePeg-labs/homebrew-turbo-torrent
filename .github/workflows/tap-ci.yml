@@ -1,0 +1,119 @@
+name: Homebrew Tap CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Formula/**.rb"
+  pull_request:
+    paths:
+      - "Formula/**.rb"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tap-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@main
+
+      - name: Sync tap into Library/Taps and check formulas
+        shell: bash
+        run: |
+          set -euo pipefail
+          OWNER="${{ github.repository_owner }}"
+          REPO="${{ github.event.repository.name }}"
+          TAP_NAME="${REPO#homebrew-}"
+          TAP_DIR="$(brew --repo)/Library/Taps/${OWNER}/homebrew-${TAP_NAME}"
+          mkdir -p "$TAP_DIR"
+          rsync -a --delete --exclude='.git' ./ "$TAP_DIR/"
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+            HEAD="${{ github.event.pull_request.head.sha }}"
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            BASE="${{ github.event.before }}"
+            HEAD="${{ github.sha }}"
+          else
+            BASE=""
+            HEAD=""
+          fi
+
+          if [ -n "$BASE" ] && git rev-parse --verify "$BASE" >/dev/null 2>&1; then
+            FILES=$(git diff --name-only --diff-filter=AM "$BASE" "$HEAD" -- 'Formula/*.rb' || true)
+          else
+            FILES=$(find Formula -maxdepth 1 -name '*.rb' 2>/dev/null || true)
+          fi
+
+          [ -n "$FILES" ] || { echo "No formulas to audit."; exit 0; }
+
+          FORMULAS=()
+          for f in $FILES; do
+            FORMULAS+=("${OWNER}/${TAP_NAME}/$(basename "$f" .rb)")
+          done
+
+          brew style "${FORMULAS[@]}"
+          brew audit --strict --online "${FORMULAS[@]}"
+
+  build-from-source:
+    runs-on: ${{ matrix.os }}
+    needs: audit
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@main
+
+      - name: Sync tap and install changed formulas from source
+        shell: bash
+        run: |
+          set -euo pipefail
+          OWNER="${{ github.repository_owner }}"
+          REPO="${{ github.event.repository.name }}"
+          TAP_NAME="${REPO#homebrew-}"
+          TAP_DIR="$(brew --repo)/Library/Taps/${OWNER}/homebrew-${TAP_NAME}"
+          mkdir -p "$TAP_DIR"
+          rsync -a --delete --exclude='.git' ./ "$TAP_DIR/"
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+            HEAD="${{ github.event.pull_request.head.sha }}"
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            BASE="${{ github.event.before }}"
+            HEAD="${{ github.sha }}"
+          else
+            BASE=""
+            HEAD=""
+          fi
+
+          if [ -n "$BASE" ] && git rev-parse --verify "$BASE" >/dev/null 2>&1; then
+            FILES=$(git diff --name-only --diff-filter=AM "$BASE" "$HEAD" -- 'Formula/*.rb' || true)
+          else
+            FILES=$(find Formula -maxdepth 1 -name '*.rb' 2>/dev/null || true)
+          fi
+
+          [ -n "$FILES" ] || { echo "No formulas to build."; exit 0; }
+
+          for f in $FILES; do
+            FQN="${OWNER}/${TAP_NAME}/$(basename "$f" .rb)"
+            brew install --build-from-source --verbose "$FQN"
+            brew test --verbose "$FQN"
+          done
