@@ -1,0 +1,42 @@
+name: Update Homebrew Formula on Release
+
+on:
+  repository_dispatch:
+    types: [turbo-torrent-release]
+
+jobs:
+  update-formula:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tap repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.PAT_TOKEN }}
+
+      - name: Get release info from event
+        id: release_info
+        run: |
+          echo "tag=${{ github.event.client_payload.tag_name }}" >> $GITHUB_OUTPUT
+          echo "zip_url=${{ github.event.client_payload.zip_url }}" >> $GITHUB_OUTPUT
+          echo "zip_sha256=${{ github.event.client_payload.zip_sha256 }}" >> $GITHUB_OUTPUT
+
+      - name: Update formula URL and SHA256
+        run: |
+          TAG="${{ steps.release_info.outputs.tag }}"
+          ZIP_URL="${{ steps.release_info.outputs.zip_url }}"
+          SHA256="${{ steps.release_info.outputs.zip_sha256 }}"
+          
+          # Update the url and sha256 in the formula
+          sed -i "s|url .*|url \"${ZIP_URL}\"|" Formula/turbo_torrent.rb
+          sed -i "s|sha256 .*|sha256 \"${SHA256}\"|" Formula/turbo_torrent.rb
+          
+          # Show the updated formula
+          cat Formula/turbo_torrent.rb
+
+      - name: Commit and push formula update
+        run: |
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+          git add Formula/turbo_torrent.rb
+          git commit -m "Update Turbo Torrent formula for ${{ steps.release_info.outputs.tag }}"
+          git push origin main
