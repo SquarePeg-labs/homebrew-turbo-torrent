@@ -1,21 +1,21 @@
 class TurboTorrent < Formula
-  desc "Turbo Torrent — Torrent search UI with qBittorrent integration"
+  desc "Turbo Torrent — Torrent search UI with qBittorrent integration (fake-media blocking)"
   homepage "https://github.com/SquarePeg-labs/turboT_win"
-  url "https://github.com/SquarePeg-labs/turboT_win.git",
-      using: :git,
-      tag: "v1.0.0",
-      revision: "v1.0.0"
+  url "https://github.com/SquarePeg-labs/homebrew-turbo-torrent/releases/download/v1.0.0/turbo-torrent-source.zip"
+  sha256 "a328131fcc0cd60d4fbe0e91cb409b5dcddfaa782aad9c4f837b11524e031e92"
   version "1.0.0"
   license "MIT"
+
+  head "https://github.com/SquarePeg-labs/turboT_win.git", branch: "main"
 
   depends_on "python@3.11"
   depends_on "pkg-config"
 
+  # qtorrnt is not on public PyPI — must be installed from private index or local wheel
   resource "qtorrnt" do
     url "https://github.com/SquarePeg-labs/turboT_win.git",
         using: :git,
-        tag: "v1.0.0",
-        revision: "v1.0.0"
+        branch: "main"
   end
 
   def install
@@ -25,15 +25,11 @@ class TurboTorrent < Formula
     deps = %w[fastapi pydantic uvicorn[standard] httpx beautifulsoup4 lxml textual rich]
     system "python3", "-m", "pip", "install", *deps
 
-    # qtorrnt is not on public PyPI — install from source if available
-    begin
-      system "python3", "-m", "pip", "install", "qtorrnt"
-    rescue
-      odie "qtorrnt is not available on public PyPI. " \
-           "Install it from your private index or local wheel before using Turbo Torrent."
-    end
+    # qtorrnt — not available on public PyPI, warn user
+    ohai "NOTE: qtorrnt is not on public PyPI."
+    ohai "Install from your private index: pip install qtorrnt --index-url <your-index>"
 
-    # Install the application files
+    # Install application files
     prefix.install "app"
     prefix.install "tui.py"
     prefix.install "run_web.pyw"
@@ -42,52 +38,56 @@ class TurboTorrent < Formula
     prefix.install "run_tui.ps1"
     prefix.install "requirements.txt"
     prefix.install "cosine.toml"
+    prefix.install "INSTALL.md"
 
-    # Create wrapper scripts for the macOS/Linux launcher
+    # Create wrapper scripts for macOS/Linux
     bin.install "run_web.sh" => "turbo-torrent-web"
     bin.install "run_tui.sh" => "turbo-torrent-tui"
 
-    # Make scripts executable
-    bin.each { |f| f.chmod 0755 }
-
-    # Create a convenience wrapper that launches the web UI
+    # Convenience wrapper that launches the web UI
     (bin/"turbo-torrent").write <<~EOS
       #!/bin/bash
       exec "#{prefix}/run_web.sh" "$@"
     EOS
-    bin.chmod 0755, "turbo-torrent"
+
+    # Make all scripts executable
+    bin.each { |f| f.chmod 0755 }
   end
 
   def caveats
     <<~EOS
-      Turbo Torrent has been installed. To get started:
+      ===========================================================================
+      Turbo Torrent v#{version} — Installed via Homebrew tap
+      ===========================================================================
 
-        turbo-torrent          # Start the web UI (opens browser)
-        turbo-torrent-tui      # Start the terminal UI
+      Quick start:
+        turbo-torrent          # Start web UI (opens browser at http://127.0.0.1:7171)
+        turbo-torrent-tui      # Start terminal UI
+        turbo-torrent-web      # Start web UI directly
 
-      The web UI runs at http://127.0.0.1:7171
+      IMPORTANT — qBittorrent required for downloads:
+        macOS:  brew install qbittorrent
+        Linux:  sudo apt install qbittorrent
+        Then start qBittorrent with Web UI on port 8080 (user: admin, pass: adminadmin)
 
-      NOTE: qBittorrent is required for downloading torrents.
-      Install it separately and start its Web UI on port 8080:
-        brew install qbittorrent   # macOS
-        sudo apt install qbittorrent  # Linux
+      qtorrnt dependency:
+        qtorrnt is NOT on public PyPI. Install from your private index:
+          pip install qtorrnt --index-url <your-private-index>
 
-      Then configure qBittorrent Web UI:
-        - Web UI port: 8080
-        - Username: admin
-        - Password: adminadmin
+      Windows .msi installer:
+        The one-click Windows MSI (TurboTorrent.msi) cannot be built on macOS/Linux.
+        It requires the WiX Toolset on Windows:
+          1. On Windows: winget install WiXToolset.Wix3
+          2. pip install pyinstaller
+          3. .\build_msi.ps1
+        This produces TurboTorrent.msi in the dist/ folder.
 
-      qtorrnt is required for full functionality but is not
-      available on public PyPI. Install it from your private
-      index or local wheel:
-        pip install qtorrnt --index-url <your-private-index>
-
-      Configuration files are stored at:
-        ~/.config/turbo_torrent/
+      Configuration: ~/.config/turbo_torrent/
+      ===========================================================================
     EOS
   end
 
   test do
-    system "#{bin}/turbo-torrent", "--help"
+    assert_match "Turbo Torrent", shell_output("#{bin}/turbo-torrent --help", 2)
   end
 end
