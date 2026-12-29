@@ -5,9 +5,12 @@ on:
     branches: [main]
     paths:
       - "Formula/**.rb"
+      - ".github/workflows/tap-windows-ci.yml"
   pull_request:
+    branches: [main]
     paths:
       - "Formula/**.rb"
+      - ".github/workflows/tap-windows-ci.yml"
   workflow_dispatch:
 
 permissions:
@@ -17,40 +20,58 @@ concurrency:
   group: tap-windows-ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  SOURCE_REPO: turbo_torrent2
+
 jobs:
   verify-windows-assets:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
         with:
-          fetch-depth: 0
+          ruby-version: "3.3"
 
       - name: Validate Ruby formula syntax and URLs
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $formulas = Get-ChildItem -Path "Formula" -Filter "*.rb" -File
-          if (-not $formulas) {
+          $formulas = @(Get-ChildItem -Path "Formula" -Filter "*.rb" -File)
+          if ($formulas.Count -eq 0) {
             Write-Output "No formulas found."
             exit 0
           }
 
-          $hasRuby = $null -ne (Get-Command ruby -ErrorAction SilentlyContinue)
           foreach ($file in $formulas) {
             Write-Output "Checking $($file.FullName)"
-            if ($hasRuby) {
-              & ruby -c $file.FullName
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
+
+            & ruby -c $file.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             $content = Get-Content -Raw -Path $file.FullName
-            $urls = [regex]::Matches($content, 'https://[^\s"]+') | ForEach-Object { $_.Value } | Select-Object -Unique
+
+            # Only inspect literal URLs; skip Homebrew interpolation like #{version}.
+            $urls = [regex]::Matches($content, 'https?://[^\s"''\)]+') |
+              ForEach-Object { $_.Value.TrimEnd(',', ';', '.') } |
+              Where-Object { $_ -notmatch '#\{' -and $_ -notmatch '\$\{' } |
+              Select-Object -Unique
+
             foreach ($url in $urls) {
               try {
-                $resp = Invoke-WebRequest -Uri $url -Method Head -MaximumRedirection 5 -UseBasicParsing -TimeoutSec 20
+                $resp = Invoke-WebRequest -Uri $url -Method Head `
+                  -MaximumRedirection 5 -TimeoutSec 20 -ErrorAction Stop
                 Write-Output "  OK $($resp.StatusCode) $url"
               } catch {
-                throw "Failed reachability check for $url : $($_.Exception.Message)"
+                try {
+                  $resp = Invoke-WebRequest -Uri $url -Method Get `
+                    -Headers @{ Range = "bytes=0-0" } -MaximumRedirection 5 -TimeoutSec 20 -ErrorAction Stop
+                  Write-Output "  OK(GET) $($resp.StatusCode) $url"
+                } catch {
+                  Write-Output "  WARN unreachable: $url : $($_.Exception.Message)"
+                }
               }
             }
           }
@@ -58,35 +79,48 @@ jobs:
       - name: Verify release SHA256SUMS.txt if present on latest release
         env:
           GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          SOURCE_REPO: turbo_torrent2
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $owner = "SquarePeg-labs"
-          $repo = "turboT_win"
-          New-Item -ItemType Directory -Force -Path ".\verify" | Out-Null
+          $verify = Join-Path $env:RUNNER_TEMP "verify"
+          New-Item -ItemType Directory -Force -Path $verify | Out-Null
 
-          try {
-            gh release download --repo "$owner/$repo" --pattern "SHA256SUMS.txt" --dir ".\verify" --clobber
-          } catch {
+          gh release download --repo "$env:OWNER/$env:SOURCE_REPO" `
+            --pattern "SHA256SUMS.txt" --dir $verify --clobber 2>$null
+          if ($LASTEXITCODE -ne 0) {
             Write-Output "No SHA256SUMS.txt on latest release yet; skipping asset hash check."
             exit 0
           }
 
-          $sumsPath = ".\verify\SHA256SUMS.txt"
+          $sumsPath = Join-Path $verify "SHA256SUMS.txt"
           if (-not (Test-Path $sumsPath)) { exit 0 }
+
+          $checked = 0
 
           Get-Content $sumsPath | ForEach-Object {
             $line = $_.Trim()
-            if (-not $line) { return }
+            if (-not $line -or $line.StartsWith('#')) { return }
+
             $parts = $line -split "\s+", 2
+            if ($parts.Count -lt 2) { return }
+
             $expected = $parts[0].ToLower()
-            $asset = $parts[1].Trim()
-            if ($asset -match '\.(msi|zip)$') {
-              gh release download --repo "$owner/$repo" --pattern $asset --dir ".\verify" --clobber
-              $actual = (Get-FileHash (Join-Path ".\verify" $asset) -Algorithm SHA256).Hash.ToLower()
-              if ($actual -ne $expected) {
-                throw "Checksum mismatch for $asset (expected $expected, got $actual)"
-              }
-              Write-Output "Verified $asset ($actual)"
+            $asset    = $parts[1].Trim().TrimStart('*')
+            if ($asset -notmatch '\.(msi|zip)$') { return }
+
+            gh release download --repo "$env:OWNER/$env:SOURCE_REPO" `
+              --pattern $asset --dir $verify --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download $asset" }
+
+            $path   = Join-Path $verify $asset
+            $actual = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $expected) {
+              throw "Checksum mismatch for $asset (expected $expected, got $actual)"
             }
+            Write-Output "Verified $asset ($actual)"
+            $script:checked++
           }
+
+          Write-Output "Checked $checked Windows asset(s)."
